@@ -39,7 +39,7 @@ Open [sunbird.tools](https://sunbird.tools/) and pick your platform. The install
     sh -s -- --gst-plugins-good /path/to/lib/gstreamer-1.0 /path/to/Discord.AppImage
   ```
 
-  Use the package built for the GStreamer installation that runs Discord. With Nix, keep that package in your runtime closure or create a persistent `nix build --out-link` for it. Sunbird keeps the configured path when it refreshes its launcher.
+  Use the package built for the GStreamer installation that runs Discord. Choose a trusted directory because GStreamer can load any plugin from it. With Nix, keep that package in your runtime closure or create a persistent `nix build --out-link` for it. Sunbird keeps the configured path when it refreshes its launcher.
 
 - **macOS:** run the command below. It installs a separate Sunbird app that starts a re-signed copy of Discord Phoenix with the mod loaded, keeps the copy and loader up to date, and leaves Discord's own app untouched. The copy may ask you to sign in once. If banners or Dock badges are missing, open **System Settings → Notifications**, select **Discord Phoenix** (or **Sunbird** if listed), and turn on **Allow Notifications** and **Badge application icon**.
 
