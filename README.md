@@ -248,6 +248,8 @@ Most people only need the site above. To build Sunbird itself, start with the la
 <details>
 <summary>Build commands</summary>
 
+On x86-64 and arm64 Linux, `nix build` builds the patcher CLI by default.
+
 - **Android (Linux with Nix):**
 
   ```sh

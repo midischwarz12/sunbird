@@ -23,6 +23,13 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
+      packages = forAllSystems (
+        system:
+        import ./nix/packages.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+        }
+      );
+
       devShells = forAllSystems (
         system:
         let
