@@ -361,4 +361,66 @@ mod radius {
 
    #[cfg(not(any(x86_desktop, arm64_desktop)))]
    pub(super) fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
+
+   #[cfg(test)]
+   mod render_tests {
+      use super::{
+         QUAD,
+         RadiiGuard,
+         read4,
+         scale_list,
+         write4,
+      };
+
+      #[repr(align(4))]
+      #[derive(Clone, Debug, PartialEq)]
+      struct Quad([u8; 160]);
+
+      #[test]
+      fn doubled_tab_radius_cuts_the_corner_out_of_the_fill() {
+         // GPUI's fill masks for the General & Updates tab at its native 8px radius.
+         let bounds = [906.0, 244.0, 137.0, 32.0];
+         let mut quads = [
+            ([913.180_36, 245.209_69, 122.639_22, 29.580_627], 0.0),
+            ([906.0, 244.0, 137.0, 1.209_686_3], 8.0),
+            ([906.0, 274.790_3, 137.0, 1.209_686_3], 8.0),
+            ([906.0, 245.209_69, 7.180_359, 29.580_627], 8.0),
+            ([1_035.819_6, 245.209_69, 7.180_42, 29.580_627], 8.0),
+         ]
+         .map(|(mask, radius)| {
+            let mut quad = Quad([0; 160]);
+            write4(&mut quad.0, 8, bounds);
+            write4(&mut quad.0, 24, mask);
+            write4(&mut quad.0, 48, [0.0, 0.0, 1.0, 1.0]);
+            write4(&mut quad.0, 128, [radius; 4]);
+            quad
+         });
+         let original = quads.clone();
+         let header = [quads.len(), quads.as_mut_ptr() as usize, quads.len()];
+         let mut guard = RadiiGuard { saved: Vec::new() };
+         // SAFETY: the header describes the exclusively borrowed, aligned array
+         // of 160-byte quads.
+         unsafe { scale_list(header.as_ptr() as usize, 0, &QUAD, 2.0, &mut guard.saved) }.unwrap();
+
+         let fills_pixel = |px: f32, py: f32| {
+            quads.iter().any(|quad| {
+               let [left, top, width, height] = read4(&quad.0, 24);
+               let radius = read4(&quad.0, 128)[0];
+               (left..left + width).contains(&(px + bounds[0]))
+                  && (top..top + height).contains(&(py + bounds[1]))
+                  && (radius - px).max(0.0).hypot((radius - py).max(0.0)) <= radius
+            })
+         };
+         assert!(
+            !fills_pixel(7.5, 1.5),
+            "square of fill outside the themed corner"
+         );
+         assert!(
+            fills_pixel(12.5, 1.5),
+            "missing fill inside the themed corner"
+         );
+         drop(guard);
+         assert_eq!(quads, original);
+      }
+   }
 }
