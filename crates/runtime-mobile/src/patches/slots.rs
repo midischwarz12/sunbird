@@ -96,6 +96,11 @@ impl Patches {
          slot.before = before;
          return None;
       }
+      if target == Target::Action {
+         self.results.retain(|(_, place), outcome| {
+            *place != placement.place || !matches!(outcome, Outcome::Shown(_))
+         });
+      }
       if target == Target::Member
          && let Some(name) = Target::stretched_name(&self.mirror, id, &aid)
       {
