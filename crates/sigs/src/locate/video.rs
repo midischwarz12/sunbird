@@ -1,4 +1,4 @@
-//! The software video decoders Linux playback allows under its hardware ones.
+//! Linux video playback's decoder allowlist and HTTP source check.
 
 use iced_x86::Mnemonic;
 use phoenix_hook::{
@@ -26,6 +26,37 @@ use crate::{
    },
    one,
 };
+
+/// The first argument of `gst_uri_protocol_is_supported` in the HTTP fallback.
+/// `GStreamer` uses 1 for URI sinks and 2 for URI sources.
+pub fn http_source_check(ix: &Index<'_>) -> Found<CodePatch> {
+   if !matches!(ix.isa, Isa::X86_64 { win64: false }) {
+      return Err("HTTP video source check needs Linux x86-64".into());
+   }
+   let fallback = ix.literal(
+      b"video: GStreamer has no http(s) source plugin (souphttpsrc); fetching through the app's HTTP client",
+   );
+   let sites = fallback
+      .iter()
+      .flat_map(Func::steps)
+      .filter_map(|step| {
+         let code = ix.image.read(step.at, 30)?;
+         // The fallback asks the GstApi table's URI check about the URL scheme.
+         let [
+            0xBF, 1 | 2, 0, 0, 0, // mov edi, uri_type
+            0x4C, 0x89, 0xE6, // mov rsi, r12
+            0x48, 0x8B, 0x84, 0x24, _, _, _, _, // mov rax, [rsp + GstApi slot]
+            0xFF, 0x90, 0xA0, 0, 0, 0, // call [rax + gst_uri_protocol_is_supported]
+            0x41, 0x89, 0xC6, 0x41, 0xC6, 4, 0x24, 0, // save result and restore terminator
+         ] = code
+         else {
+            return None;
+         };
+         Some(step.at + 1)
+      })
+      .collect::<Vec<_>>();
+   CodePatch::at(ix, one("HTTP video source check", &sites)?, &[2])
+}
 
 /// The allowed `(plugin, element)` fallbacks, in Discord's order. Newer
 /// builds dropped `vp9dec`.

@@ -934,6 +934,20 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "video HTTP source check",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Elf
+            && matches!(ix.isa, crate::index::Isa::X86_64 { win64: false })
+         {
+            video::http_source_check(ix).map(|patch| format!("{patch:x?}"))
+         } else {
+            Ok("not a Linux x86-64 build".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "member row",
       families: DESKTOP,
       run:      |ix| rows::member_row(ix).map(|row| format!("{row:x?}")),
