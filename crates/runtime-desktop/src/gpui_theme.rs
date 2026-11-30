@@ -179,20 +179,21 @@ mod radius {
          return None;
       }
       let byte_len = len.checked_mul(layout.size)?;
+      // Rollback uses the original allocation pointer, which outlives the
+      // temporary mutable borrows used to update masks and radii.
+      let base = ptr as *mut u8;
+      let mut save = |offset, original| saved.push((base.wrapping_add(offset), original));
       // SAFETY: `ptr` holds `len` live primitives of `layout.size` bytes.
-      let items = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, byte_len) };
+      let items = unsafe { std::slice::from_raw_parts_mut(base, byte_len) };
       if layout.size == QUAD_SIZE && scale > 1.0 {
-         let base = items.as_mut_ptr();
-         repair_quad_partitions(items, scale, |offset, original| {
-            saved.push((base.wrapping_add(offset), original));
-         });
+         repair_quad_partitions(items, scale, &mut save);
       }
-      for item in items.chunks_exact_mut(layout.size) {
+      for (index, item) in items.chunks_exact_mut(layout.size).enumerate() {
          for &(radii, bounds) in layout.radii {
             let orig = read4(item, radii);
             let scaled = scaled_radii(read4(item, bounds), orig, scale);
             if scaled.map(f32::to_bits) != orig.map(f32::to_bits) {
-               saved.push((item[radii..].as_mut_ptr(), orig));
+               save(index * layout.size + radii, orig);
                write4(item, radii, scaled);
             }
          }
