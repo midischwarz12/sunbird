@@ -226,10 +226,15 @@ if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
       sleep 0.5
    done
 fi
-if [ -z "\${SUNBIRD_GATE_ONLY+x}" ] && [ -f "\$home/gst-plugins-good/libgstisomp4.so" ]; then
-   # The versioned variable takes precedence over the unversioned one in GStreamer.
-   gst_path=\${GST_PLUGIN_PATH_1_0-\${GST_PLUGIN_PATH-}}
-   export GST_PLUGIN_PATH_1_0="\${gst_path:+\$gst_path:}\$home/gst-plugins-good"
+if [ -z "\${SUNBIRD_GATE_ONLY+x}" ]; then
+   gst_good="\$home/gst-plugins-good"
+   if [ -f "\$gst_good/libgstisomp4.so" ]; then
+      # The versioned variable takes precedence over the unversioned one in GStreamer.
+      gst_path=\${GST_PLUGIN_PATH_1_0-\${GST_PLUGIN_PATH-}}
+      export GST_PLUGIN_PATH_1_0="\${gst_path:+\$gst_path:}\$gst_good"
+   elif [ -L "\$gst_good" ]; then
+      echo "Sunbird: \$gst_good/libgstisomp4.so is missing. Using the existing GStreamer plugin path." >&2
+   fi
 fi
 export LD_PRELOAD="\$home/libphoenix.so\${LD_PRELOAD:+:\$LD_PRELOAD}"
 EOF
