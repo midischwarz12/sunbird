@@ -41,7 +41,10 @@ while :; do
             echo "--gst-plugins-good needs the directory containing libgstisomp4.so (the MP4 reader)." >&2
             exit 1
          fi
-         gst_good=$(realpath -- "$2")
+         case $2 in
+            /*) gst_good=$2 ;;
+            *) gst_good=$(pwd -P)/$2 ;;
+         esac
          shift
          ;;
       *) break ;;
@@ -280,7 +283,9 @@ EOF
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
 
 save_gst_plugins() {
-   [ -z "$gst_good" ] || ln -sfnT "$gst_good" "$home/gst-plugins-good"
+   if [ -n "$gst_good" ] && [ "$gst_good" != "$home/gst-plugins-good" ]; then
+      ln -sfnT "$gst_good" "$home/gst-plugins-good"
+   fi
 }
 
 if [ -n "$launcher_only" ] && [ -f "$home/libphoenix.so" ]; then
