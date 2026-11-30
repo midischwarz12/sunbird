@@ -15,6 +15,9 @@
 !flake.nix
 
 !.github/
+!.github/ISSUE_TEMPLATE/
+!.github/ISSUE_TEMPLATE/*.md
+!.github/pull_request_template.md
 !.github/workflows/
 !.github/workflows/*.yml
 !.github/dependabot.yml
