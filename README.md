@@ -251,6 +251,7 @@ Most people only need the site above. To build Sunbird itself, start with the la
 On x86-64 and arm64 Linux, `nix build` builds the patcher CLI by default.
 Use `nix run .#patcher` or `nix run .#sigscan` to run either CLI.
 `nix build .#patcher-web` puts the browser patcher in `result/pkg/`.
+`nix build .#plugins` puts the public plugin bundles and their index in `result/plugins/`.
 
 - **Android (Linux with Nix):**
 

@@ -60,4 +60,8 @@ rec {
       cargoDeps
       ;
   };
+  plugins = pkgs.callPackage ./plugins.nix {
+    inherit fenix version;
+    pluginPack = buildCli "plugin-pack";
+  };
 }
