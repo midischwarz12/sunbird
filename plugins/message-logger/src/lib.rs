@@ -6,6 +6,7 @@ use std::{
    },
 };
 
+use exports::sunbird::plugin::ui_handler::Event as UiEvent;
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -50,14 +51,29 @@ use sunbird::plugin::{
    },
    storage,
    types::{
+      Icon,
+      Place,
       Platform,
       Snowflake,
    },
    ui::{
+      Action,
+      Choice,
+      Component,
       Decorator,
+      MessageAction,
+      Mounted,
+      Node,
       Piece,
       Rendered,
+      Scroll,
+      Text,
+      TextStyle,
+      UiError,
+      add_message_action,
+      choose,
       decorate,
+      open_page,
       toast,
    },
 };
@@ -145,6 +161,7 @@ struct Options {
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
    History,
+   ViewHistory,
    Deleted,
    Create,
    Update,
@@ -215,6 +232,8 @@ thread_local! {
    static HOOKS: RefCell<Vec<Subscription>> = const { RefCell::new(Vec::new()) };
    static INTERCEPTORS: RefCell<Vec<sunbird::plugin::discord::Interceptor>> = const { RefCell::new(Vec::new()) };
    static HISTORY: RefCell<Option<Decorator>> = const { RefCell::new(None) };
+   static HISTORY_ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
+   static HISTORY_PAGE: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    static DELETED: RefCell<Option<Decorator>> = const { RefCell::new(None) };
 }
 
@@ -590,6 +609,40 @@ fn history_text(entry: &Entry) -> String {
       .join("\n")
 }
 
+fn with_edit_history<T>(id: Snowflake, read: impl FnOnce(&Entry) -> T) -> Option<T> {
+   if !Options::load().keep_edits {
+      return None;
+   }
+   STATE.with_borrow(|state| {
+      state
+         .seen
+         .get(&id)
+         .filter(|entry| !entry.changes.is_empty())
+         .map(read)
+   })
+}
+
+fn open_history_page(text: String) -> Result<(), UiError> {
+   let root = Node::create(
+      Hook::ViewHistory.into(),
+      &Component::Scroll(Scroll {
+         max_height: Some(360),
+         columns:    1,
+      }),
+   )?;
+   let text = Node::create(
+      Hook::ViewHistory.into(),
+      &Component::Text(Text {
+         value: text,
+         style: TextStyle::Body,
+         color: None,
+      }),
+   )?;
+   root.insert(&text, None);
+   HISTORY_PAGE.set(Some(open_page("Edit history", &root)?));
+   Ok(())
+}
+
 fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
    let options = Options::load();
    // Desktop draws the deleted mark on rows Phoenix loaded from its cache,
@@ -801,6 +854,19 @@ impl Plugin for MessageLogger {
       let deleted = decorate(Hook::Deleted.into(), Decoration::MessageContent.name(), 1)?;
       HISTORY.set(Some(history));
       DELETED.set(Some(deleted));
+      HISTORY_ACTION.set(Some(
+         add_message_action(Hook::ViewHistory.into(), &MessageAction {
+            row:         Choice {
+               label:  "View edit history".to_owned(),
+               icon:   Some(Icon::Mana("PaperClock".to_owned())),
+               danger: false,
+            },
+            priority:    0,
+            conditional: true,
+            children:    Vec::new(),
+         })
+         .map_err(|err| err.name())?,
+      ));
 
       let messages_get = intercept_responses(Hook::MessagesGet.into(), &Route {
          method:   Some(Method::Get),
@@ -1019,6 +1085,47 @@ impl Plugin for MessageLogger {
    async fn gateway_event(tag: Hook, _payload: &Payload) {
       if tag == Hook::Ready {
          read_account();
+      }
+   }
+
+   fn action_visible(tag: Hook, message: &Message) -> bool {
+      bind(current_user());
+      tag == Hook::ViewHistory
+         && message
+            .id()
+            .is_some_and(|id| with_edit_history(id, |_| ()).is_some())
+   }
+
+   async fn message_action(tag: Hook, _child: Option<u32>, message: &Message) {
+      if tag != Hook::ViewHistory {
+         return;
+      }
+      bind(current_user());
+      let Some(text) = message
+         .id()
+         .and_then(|id| with_edit_history(id, history_text))
+      else {
+         return;
+      };
+      if matches!(
+         running_on(),
+         Platform::Windows | Platform::Linux | Platform::Macos
+      ) {
+         if let Err(err) = open_history_page(text) {
+            write(
+               Level::Warn,
+               &format!("opening edit history: {}", err.name()),
+            );
+            toast("Could not open edit history");
+         }
+      } else {
+         let _ = choose(Some("Edit history".to_owned()), Some(text), Vec::new()).await;
+      }
+   }
+
+   async fn ui_event(tag: Hook, event: UiEvent, _place: Place) {
+      if tag == Hook::ViewHistory && matches!(event, UiEvent::Dismissed) {
+         HISTORY_PAGE.set(None);
       }
    }
 
