@@ -51,4 +51,5 @@ in
 rec {
   default = patcher;
   patcher = buildCli "patcher";
+  sigscan = buildCli "sigscan";
 }
