@@ -140,6 +140,12 @@ fn disjoint_clips_of_identical_outlines_stay_separate() {
 }
 
 #[test]
+fn touching_outline_strips_keep_the_cutout_between_their_masks() {
+   let [top, _, left] = clipped_outline();
+   assert_masks_preserved(&mut [top, left], 2.0);
+}
+
+#[test]
 fn strips_with_different_paint_or_order_stay_separate() {
    for field in [0, 40, 68] {
       let mut quads = clipped_fill();

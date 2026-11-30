@@ -170,17 +170,14 @@ fn partition(quads: &[u8], scale: f32) -> Option<Partition> {
    // At most five pieces are considered. Never search past another paint or
    // merge same-bounds layers without proving the complete visible partition.
    for count in (2..=count).rev() {
-      if !filled && count == 2 {
-         // Two opposite strips could belong to independently clipped copies of
-         // the same outline.
-         let overlap = masks[0].intersect(masks[1]);
-         if overlap.left > overlap.right || overlap.top > overlap.bottom {
-            continue;
-         }
-      }
       let clip = masks[1..count]
          .iter()
          .fold(masks[0], |clip, mask| clip.join(*mask));
+      // Two outline strips could come from independent clips. Joining them
+      // must not expose any of the interior omitted by both masks.
+      if !filled && count == 2 && !clip.intersect(inner).is_empty() {
+         continue;
+      }
       let mut next = 0;
       let mut valid = true;
       for (i, region) in regions.iter().enumerate().skip(usize::from(!filled)) {
