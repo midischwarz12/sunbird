@@ -4,7 +4,10 @@ use iced_x86::{
    Decoder,
    DecoderOptions,
    FlowControl,
+   Instruction,
+   InstructionInfoFactory,
    Mnemonic,
+   OpAccess,
    OpKind,
    Register,
 };
@@ -21,7 +24,6 @@ use crate::{
       Isa,
       Native,
       Op,
-      Reg,
       Step,
       flow::{
          self,
@@ -71,20 +73,23 @@ fn uri_check_member(ix: &Index<'_>) -> Found<isize> {
    )?;
    let steps = loader.steps();
    let sp = ix.isa.sp();
-   let (saved_at, spill) = lookup_spill(ix.isa, &steps, symbol)?;
+   let (saved_at, spill) = lookup_spill(ix, &steps, symbol)?;
    let slots = steps
       .windows(2)
       .filter_map(|pair| {
          let [load, store] = pair else { return None };
-         let (source, destination) = stack_transfer(sp, load, store)?;
-         (load.at > saved_at && source == spill).then_some((store.at, destination))
+         let (source, destination) = stack_transfer(ix, load, store)?;
+         (load.at > saved_at
+            && source == spill
+            && !stack_slot_written(ix, &steps, saved_at, load.at, spill))
+         .then_some((store.at, destination))
       })
       .collect::<Vec<_>>();
    let (stored_at, slot) = one("URI protocol API table slot", &slots)?;
    let members = steps
       .windows(4)
-      .filter_map(|steps| {
-         let [source, count, dest, copy] = steps else {
+      .filter_map(|window| {
+         let [source, count, dest, copy] = window else {
             return None;
          };
          let Op::Offset {
@@ -109,14 +114,16 @@ fn uri_check_member(ix: &Index<'_>) -> Found<isize> {
             && Some(dst) == ix.isa.arg(0)
             && flow::calls(copy)
             && u64::try_from(member.checked_add(8)?).ok()? <= value
-            && member >= 0)
-            .then_some(member)
+            && member >= 0
+            && !stack_slot_written(ix, &steps, stored_at, copy.at, slot))
+         .then_some(member)
       })
       .collect::<Vec<_>>();
    one("URI protocol API table member", &members)
 }
 
-fn lookup_spill(isa: Isa, steps: &[Step], symbol: usize) -> Found<(usize, isize)> {
+fn lookup_spill(ix: &Index<'_>, steps: &[Step], symbol: usize) -> Found<(usize, isize)> {
+   let isa = ix.isa;
    let sp = isa.sp();
    let spills = steps
       .windows(11)
@@ -124,9 +131,7 @@ fn lookup_spill(isa: Isa, steps: &[Step], symbol: usize) -> Found<(usize, isize)
          let [
             name,
             result,
-            _,
-            _,
-            _,
+            setup @ ..,
             lookup,
             tag,
             check,
@@ -148,6 +153,9 @@ fn lookup_spill(isa: Isa, steps: &[Step], symbol: usize) -> Found<(usize, isize)
          else {
             return None;
          };
+         if !unindexed(ix, tag) {
+            return None;
+         }
          let Op::Load {
             reg: tag,
             base: tag_base,
@@ -157,7 +165,8 @@ fn lookup_spill(isa: Isa, steps: &[Step], symbol: usize) -> Found<(usize, isize)
          else {
             return None;
          };
-         let (pointer, spill) = stack_transfer(sp, load, store)?;
+         let (pointer, spill) = stack_transfer(ix, load, store)?;
+         let protected = (1_u32 << reg) | (1_u32 << out) | (1_u32 << sp);
          (target == symbol
             && Some(reg) == isa.arg(4)
             && Some(out) == isa.arg(0)
@@ -165,6 +174,9 @@ fn lookup_spill(isa: Isa, steps: &[Step], symbol: usize) -> Found<(usize, isize)
             && tag_base == sp
             && tag_slot == offset
             && matches!(lookup.op, Op::Call(_))
+            && setup
+               .iter()
+               .all(|step| step.writes & protected == 0 && !flow::calls(step))
             && matches!(branch.op, Op::Branch(_))
             && check.op
                == (Op::Cmp {
@@ -178,7 +190,7 @@ fn lookup_spill(isa: Isa, steps: &[Step], symbol: usize) -> Found<(usize, isize)
    one("URI protocol pointer spill", &spills)
 }
 
-fn stack_transfer(sp: Reg, load: &Step, store: &Step) -> Option<(isize, isize)> {
+fn stack_transfer(ix: &Index<'_>, load: &Step, store: &Step) -> Option<(isize, isize)> {
    let Op::Load {
       reg,
       base,
@@ -197,7 +209,57 @@ fn stack_transfer(sp: Reg, load: &Step, store: &Step) -> Option<(isize, isize)> 
    else {
       return None;
    };
-   (base == sp && target == sp && reg == value).then_some((source, offset))
+   let sp = ix.isa.sp();
+   (base == sp && target == sp && reg == value && unindexed(ix, load) && unindexed(ix, store))
+      .then_some((source, offset))
+}
+
+fn x86_instruction(ix: &Index<'_>, step: &Step) -> Option<Instruction> {
+   let bytes = ix.image.read(step.at, usize::from(step.len))?;
+   Some(Decoder::new(64, bytes, DecoderOptions::NONE).decode())
+}
+
+fn unindexed(ix: &Index<'_>, step: &Step) -> bool {
+   x86_instruction(ix, step).is_some_and(|insn| insn.memory_index() == Register::None)
+}
+
+fn stack_slot_written(
+   ix: &Index<'_>,
+   steps: &[Step],
+   after: usize,
+   before: usize,
+   slot: isize,
+) -> bool {
+   let mut info = InstructionInfoFactory::new();
+   steps
+      .iter()
+      .filter(|step| after < step.at && step.at < before)
+      .any(|step| {
+         let Some(insn) = x86_instruction(ix, step) else {
+            return true;
+         };
+         info.info(&insn).used_memory().iter().any(|memory| {
+            if memory.base() != Register::RSP
+               || !matches!(
+                  memory.access(),
+                  OpAccess::Write
+                     | OpAccess::CondWrite
+                     | OpAccess::ReadWrite
+                     | OpAccess::ReadCondWrite
+               )
+            {
+               return false;
+            }
+            let Ok(offset) = isize::try_from(memory.displacement().cast_signed()) else {
+               return true;
+            };
+            let Ok(size) = isize::try_from(memory.memory_size().size()) else {
+               return true;
+            };
+            memory.index() != Register::None
+               || (offset < slot.saturating_add(8) && offset.saturating_add(size) > slot)
+         })
+      })
 }
 
 fn uri_type_byte(ix: &Index<'_>, member: isize, steps: &[Step]) -> Option<usize> {
@@ -230,6 +292,11 @@ fn uri_type_byte(ix: &Index<'_>, member: isize, steps: &[Step]) -> Option<usize>
    if Some(kind_arg) != ix.isa.arg(0)
       || Some(scheme_arg) != ix.isa.arg(1)
       || base != ix.isa.sp()
+      || api == kind_arg
+      || api == scheme_arg
+      || src == kind_arg
+      || !unindexed(ix, table)
+      || !unindexed(ix, restore)
       || !matches!(result.op, Op::Move { src, .. } if src == ix.isa.ret())
       || restore.op
          != (Op::Store {
@@ -242,7 +309,7 @@ fn uri_type_byte(ix: &Index<'_>, member: isize, steps: &[Step]) -> Option<usize>
       return None;
    }
    let bytes = |step: &Step| ix.image.read(step.at, usize::from(step.len));
-   let call = Decoder::new(64, bytes(call)?, DecoderOptions::NONE).decode();
+   let call = x86_instruction(ix, call)?;
    if call.flow_control() != FlowControl::IndirectCall
       || call.op0_kind() != OpKind::Memory
       || !call.memory_base().is_gpr64()
