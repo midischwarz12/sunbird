@@ -138,9 +138,6 @@ fi
 q() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 
 mkdir -p "$home" "$data/applications"
-if [ -n "$gst_good" ]; then
-   ln -sfnT "$gst_good" "$home/gst-plugins-good"
-fi
 # The launcher brings the loader up to the site's version before each start,
 # and keeps the one it has when offline. Each run downloads to its own file, so
 # two starts at once never load a half-written one. It is written beside and
@@ -282,7 +279,12 @@ Categories=Network;InstantMessaging;
 EOF
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
 
+save_gst_plugins() {
+   [ -z "$gst_good" ] || ln -sfnT "$gst_good" "$home/gst-plugins-good"
+}
+
 if [ -n "$launcher_only" ] && [ -f "$home/libphoenix.so" ]; then
+   save_gst_plugins
    echo "Sunbird's launcher is refreshed."
    exit 0
 fi
@@ -292,6 +294,7 @@ fi
 echo "Downloading Sunbird..."
 rm -f "$home/version"
 "$home/sunbird" --update
+save_gst_plugins
 if [ -f "$home/libphoenix.so" ]; then
    echo "Sunbird is installed. Open \"Sunbird\" from your app menu to start Discord with it."
 else
