@@ -2,8 +2,8 @@
 //!
 //! Color theming is handled natively through [`crate::mana_theme`] (Discord's
 //! `SemanticColors` table). This module keeps the `gpui::Scene` draw hook
-//! strictly for scaling `Quad::corner_radii` when a theme sets `--radius-scale`,
-//! saving and restoring the original radii around `draw` so re-presented scenes
+//! for scaling corner radii and repairing split quad masks when a theme sets
+//! `--radius-scale`. Geometry is restored around `draw` so re-presented scenes
 //! never compound-scale.
 
 use std::path::{
@@ -12,6 +12,8 @@ use std::path::{
 };
 
 use phoenix_hook::image::Image;
+
+#[path = "gpui_theme_geometry.rs"] mod geometry;
 
 /// Installs the cross-platform `--radius-scale` Scene hook during `prepare()`.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -80,6 +82,19 @@ mod radius {
       SceneDraw,
    };
 
+   use super::geometry::{
+      QUAD_SIZE,
+      read4,
+      repair_quad_partitions,
+      scaled_radii,
+      write4,
+   };
+
+   #[cfg(test)]
+   mod tests {
+      include!("gpui_theme_tests.rs");
+   }
+
    static SCENE: OnceLock<SceneDraw> = OnceLock::new();
 
    /// GPUI's `#[repr(C)]` shader structs, verified by `scene_draw`. Each
@@ -91,7 +106,7 @@ mod radius {
    }
 
    const QUAD: Layout = Layout {
-      size:  160,
+      size:  QUAD_SIZE,
       radii: &[(128, 8)],
    };
    /// `corner_radii` clips the blurred extent at `bounds`, and
@@ -101,18 +116,17 @@ mod radius {
       radii: &[(24, 8), (88, 72)],
    };
    const MAX_PRIMITIVES: usize = 65_536;
-   const MAX_RADIUS: f32 = 64.0;
 
-   /// Restores every scaled radii field when `draw` returns (or unwinds), so
-   /// re-presenting the same `Scene` never compounds `--radius-scale`.
-   struct RadiiGuard {
+   /// Restores every changed geometry field when `draw` returns (or unwinds),
+   /// so re-presenting the same `Scene` never compounds `--radius-scale`.
+   struct GeometryGuard {
       saved: Vec<(*mut u8, [f32; 4])>,
    }
 
-   impl Drop for RadiiGuard {
+   impl Drop for GeometryGuard {
       fn drop(&mut self) {
          for &(at, orig) in &self.saved {
-            // SAFETY: `at` was validated as a live radii field inside one of
+            // SAFETY: `at` was validated as a live geometry field inside one of
             // the scene's primitive lists for the duration of `draw`.
             unsafe {
                write4(std::slice::from_raw_parts_mut(at, 16), 0, orig);
@@ -141,8 +155,8 @@ mod radius {
       }
    }
 
-   /// Scales the radii of every primitive in the `Vec` at `scene + at`,
-   /// recording the originals in `saved`.
+   /// Repairs split quads and scales primitive radii in the `Vec` at `scene + at`,
+   /// recording original geometry fields in `saved`.
    ///
    /// # Safety
    ///
@@ -167,22 +181,16 @@ mod radius {
       let byte_len = len.checked_mul(layout.size)?;
       // SAFETY: `ptr` holds `len` live primitives of `layout.size` bytes.
       let items = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u8, byte_len) };
+      if layout.size == QUAD_SIZE && scale > 1.0 {
+         let base = items.as_mut_ptr();
+         repair_quad_partitions(items, scale, |offset, original| {
+            saved.push((base.wrapping_add(offset), original));
+         });
+      }
       for item in items.chunks_exact_mut(layout.size) {
          for &(radii, bounds) in layout.radii {
-            let [_, _, w, h] = read4(item, bounds);
-            let half_min = if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
-               (0.5 * w.min(h)).min(MAX_RADIUS)
-            } else {
-               MAX_RADIUS
-            };
             let orig = read4(item, radii);
-            let scaled = orig.map(|r| {
-               if r > 0.5 && r < 24.0 {
-                  (r * scale).clamp(0.0, half_min)
-               } else {
-                  r
-               }
-            });
+            let scaled = scaled_radii(read4(item, bounds), orig, scale);
             if scaled.map(f32::to_bits) != orig.map(f32::to_bits) {
                saved.push((item[radii..].as_mut_ptr(), orig));
                write4(item, radii, scaled);
@@ -193,13 +201,13 @@ mod radius {
    }
 
    /// Scales corner radii in `scene`'s quads and shadows when
-   /// `--radius-scale` is active and not `1.0`, returning a [`RadiiGuard`]
+   /// `--radius-scale` is active and not `1.0`, returning a [`GeometryGuard`]
    /// that restores the original values on drop.
    ///
    /// # Safety
    ///
    /// `scene` must be a live `&gpui::Scene` pointer not accessed concurrently.
-   unsafe fn scale_scene_radii(scene: usize) -> Option<RadiiGuard> {
+   unsafe fn scale_scene_radii(scene: usize) -> Option<GeometryGuard> {
       let scale = crate::mana_theme::radius_scale()?;
       if !scale.is_finite() || (scale - 1.0).abs() <= 0.001 {
          return None;
@@ -208,9 +216,9 @@ mod radius {
       if scene == 0 {
          return None;
       }
+      let mut guard = GeometryGuard { saved: Vec::new() };
       // A panic must not unwind into the renderer.
       std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-         let mut guard = RadiiGuard { saved: Vec::new() };
          // SAFETY: `scene` is live for the duration of `draw`, and both
          // offsets were decoded from the renderer binary.
          unsafe {
@@ -219,26 +227,9 @@ mod radius {
                scale_list(scene, shadows, &SHADOW, scale, &mut guard.saved);
             }
          }
-         (!guard.saved.is_empty()).then_some(guard)
       }))
-      .ok()
-      .flatten()
-   }
-
-   fn read4(buf: &[u8], at: usize) -> [f32; 4] {
-      std::array::from_fn(|i| {
-         f32::from_le_bytes(
-            buf[at + 4 * i..at + 4 * i + 4]
-               .try_into()
-               .unwrap_or_default(),
-         )
-      })
-   }
-
-   fn write4(buf: &mut [u8], at: usize, v: [f32; 4]) {
-      for (i, x) in v.iter().enumerate() {
-         buf[at + 4 * i..at + 4 * i + 4].copy_from_slice(&x.to_le_bytes());
-      }
+      .ok()?;
+      (!guard.saved.is_empty()).then_some(guard)
    }
 
    /// Linux `WgpuRenderer::draw` takes six integer registers (`rdi..r9` or
@@ -361,66 +352,4 @@ mod radius {
 
    #[cfg(not(any(x86_desktop, arm64_desktop)))]
    pub(super) fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
-
-   #[cfg(test)]
-   mod render_tests {
-      use super::{
-         QUAD,
-         RadiiGuard,
-         read4,
-         scale_list,
-         write4,
-      };
-
-      #[repr(align(4))]
-      #[derive(Clone, Debug, PartialEq)]
-      struct Quad([u8; 160]);
-
-      #[test]
-      fn doubled_tab_radius_cuts_the_corner_out_of_the_fill() {
-         // GPUI's fill masks for the General & Updates tab at its native 8px radius.
-         let bounds = [906.0, 244.0, 137.0, 32.0];
-         let mut quads = [
-            ([913.180_36, 245.209_69, 122.639_22, 29.580_627], 0.0),
-            ([906.0, 244.0, 137.0, 1.209_686_3], 8.0),
-            ([906.0, 274.790_3, 137.0, 1.209_686_3], 8.0),
-            ([906.0, 245.209_69, 7.180_359, 29.580_627], 8.0),
-            ([1_035.819_6, 245.209_69, 7.180_42, 29.580_627], 8.0),
-         ]
-         .map(|(mask, radius)| {
-            let mut quad = Quad([0; 160]);
-            write4(&mut quad.0, 8, bounds);
-            write4(&mut quad.0, 24, mask);
-            write4(&mut quad.0, 48, [0.0, 0.0, 1.0, 1.0]);
-            write4(&mut quad.0, 128, [radius; 4]);
-            quad
-         });
-         let original = quads.clone();
-         let header = [quads.len(), quads.as_mut_ptr() as usize, quads.len()];
-         let mut guard = RadiiGuard { saved: Vec::new() };
-         // SAFETY: the header describes the exclusively borrowed, aligned array
-         // of 160-byte quads.
-         unsafe { scale_list(header.as_ptr() as usize, 0, &QUAD, 2.0, &mut guard.saved) }.unwrap();
-
-         let fills_pixel = |px: f32, py: f32| {
-            quads.iter().any(|quad| {
-               let [left, top, width, height] = read4(&quad.0, 24);
-               let radius = read4(&quad.0, 128)[0];
-               (left..left + width).contains(&(px + bounds[0]))
-                  && (top..top + height).contains(&(py + bounds[1]))
-                  && (radius - px).max(0.0).hypot((radius - py).max(0.0)) <= radius
-            })
-         };
-         assert!(
-            !fills_pixel(7.5, 1.5),
-            "square of fill outside the themed corner"
-         );
-         assert!(
-            fills_pixel(12.5, 1.5),
-            "missing fill inside the themed corner"
-         );
-         drop(guard);
-         assert_eq!(quads, original);
-      }
-   }
 }
