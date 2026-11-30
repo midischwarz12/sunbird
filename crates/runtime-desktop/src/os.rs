@@ -438,6 +438,52 @@ mod linux {
       }
    }
 
+   #[cfg(target_arch = "x86_64")]
+   fn check_http_video_source(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+      let patch = match crate::located::get("locate::http_source_check", || {
+         phoenix_sigs::locate::video::http_source_check(ix)
+      }) {
+         Ok(patch) => patch,
+         Err(err) => {
+            log::warn!("desktop video: {err}, HTTP video keeps downloading before playback");
+            return;
+         },
+      };
+      if patch.shipped == patch.patched || !supports_video_tls() {
+         return;
+      }
+      // SAFETY: the locator found the argument's single changed byte, and
+      // prepare runs before the client starts playback threads.
+      match unsafe { image.write_code(patch.site, &patch.patched[..patch.len]) } {
+         Ok(()) => log::info!("desktop video: enabled HTTP source detection"),
+         Err(err) => log::warn!("desktop video: {err}"),
+      }
+   }
+
+   #[cfg(target_arch = "x86_64")]
+   fn supports_video_tls() -> bool {
+      type DefaultBackend = unsafe extern "C" fn() -> *mut c_void;
+      type SupportsTls = unsafe extern "C" fn(*mut c_void) -> libc::c_int;
+
+      // SAFETY: dlopen and dlsym take NUL-terminated names. The handle keeps
+      // GIO loaded for the process and the returned backend is owned by GIO.
+      unsafe {
+         let gio = libc::dlopen(c"libgio-2.0.so.0".as_ptr(), libc::RTLD_NOW);
+         if gio.is_null() {
+            return false;
+         }
+         let default = libc::dlsym(gio, c"g_tls_backend_get_default".as_ptr());
+         let supports = libc::dlsym(gio, c"g_tls_backend_supports_tls".as_ptr());
+         if default.is_null() || supports.is_null() {
+            return false;
+         }
+         let default = std::mem::transmute::<*mut c_void, DefaultBackend>(default);
+         let supports = std::mem::transmute::<*mut c_void, SupportsTls>(supports);
+         let backend = default();
+         !backend.is_null() && supports(backend) != 0
+      }
+   }
+
    /// A Rust `&str` as Discord passes it.
    #[repr(C)]
    struct Str {
@@ -699,6 +745,8 @@ mod linux {
          skip_va_scaler(image, ix);
          allow_avdec_h264(image, ix);
          offer_system_frames();
+         #[cfg(target_arch = "x86_64")]
+         check_http_video_source(image, ix);
          install_primary_display(image, ix);
          let found = crate::located::WAYLAND_FRAME.get(ix);
          let found = match found {
