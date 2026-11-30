@@ -29,6 +29,7 @@ use std::{
 };
 
 use crate::{
+   Autostart,
    DesktopHost,
    Error,
    TrayAction,
@@ -131,9 +132,9 @@ impl DesktopHost for Host {
          .find(|app| app.join("Contents/MacOS/sunbird").is_file())
    }
 
-   fn set_autostart(enabled: bool) -> Result<(), Error> {
+   fn set_autostart(mode: Autostart) -> Result<(), Error> {
       let agent = launch_agent().ok_or_else(|| platform("HOME is unset".to_owned()))?;
-      if !enabled {
+      if mode == Autostart::Disabled {
          return match std::fs::remove_file(&agent) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                Err(platform(format!("{}: {err}", agent.display())))

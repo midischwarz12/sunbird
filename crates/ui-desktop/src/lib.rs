@@ -134,6 +134,14 @@ impl TrayAction {
    }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Autostart {
+   Disabled,
+   Normal,
+   /// Start in the system tray on Windows.
+   Minimized,
+}
+
 /// The OS primitives a desktop backend provides. The defaults are what a
 /// target without a backend gets.
 trait DesktopHost {
@@ -172,7 +180,7 @@ trait DesktopHost {
    }
 
    /// Starts [`Self::launcher`] when the user logs in, or stops doing so.
-   fn set_autostart(_enabled: bool) -> Result<(), Error> {
+   fn set_autostart(_mode: Autostart) -> Result<(), Error> {
       Err(Error::Unsupported)
    }
 
@@ -310,8 +318,8 @@ pub fn launcher() -> Option<PathBuf> {
 }
 
 /// Adds or removes the OS entry that starts Sunbird's launcher at login.
-pub fn set_autostart(enabled: bool) -> Result<(), Error> {
-   Os::set_autostart(enabled)
+pub fn set_autostart(mode: Autostart) -> Result<(), Error> {
+   Os::set_autostart(mode)
 }
 
 /// Makes `discord://` links open Discord with Sunbird.

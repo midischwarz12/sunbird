@@ -401,8 +401,7 @@ enum Action {
    ToggleCatalogFilterMenu,
    OpenPlugin(String),
    ToggleStaff,
-   ToggleAutoStart,
-   ToggleAutoUpdate,
+   SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
    ReloadAll,
    OpenDevTools,
    JoinServer,
@@ -454,14 +453,8 @@ unsafe fn switch_callback(
       };
       match action {
          Action::ToggleStaff => phoenix_runtime::set_staff_enabled(on),
-         Action::ToggleAutoStart | Action::ToggleAutoUpdate => {
-            crate::config::update(|config| {
-               if matches!(action, Action::ToggleAutoStart) {
-                  config.auto_start = on;
-               } else {
-                  config.auto_update = on;
-               }
-            });
+         Action::SetStartupSetting(set) => {
+            crate::config::update(|config| set(config, on));
             // The login entry is the registry or a file, so it is written off
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
@@ -3002,9 +2995,23 @@ fn startup_card(b: &Builder) -> RawDiv {
          "Start Sunbird on login",
          Some("Open Discord with Sunbird when you sign in to your computer."),
          config.auto_start,
-         Action::ToggleAutoStart,
+         Action::SetStartupSetting(|config, on| config.auto_start = on),
       ),
    );
+   #[cfg(windows)]
+   {
+      start_card = b.push_div(start_card, b.divider());
+      start_card = b.push_div(
+         start_card,
+         b.switch_row(
+            "sunbird-start-minimized",
+            "Start minimized on login",
+            Some("Open Discord in the system tray when Sunbird starts at Windows sign-in."),
+            config.start_minimized,
+            Action::SetStartupSetting(|config, on| config.start_minimized = on),
+         ),
+      );
+   }
    start_card = b.push_div(start_card, b.divider());
    start_card = b.push_div(
       start_card,
@@ -3013,7 +3020,7 @@ fn startup_card(b: &Builder) -> RawDiv {
          "Auto-update Sunbird on launch",
          Some("Download the newest Sunbird loader each time the launcher starts Discord."),
          config.auto_update,
-         Action::ToggleAutoUpdate,
+         Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
    );
    let failed = crate::health::snapshot().feature_failures();

@@ -18,6 +18,7 @@ use std::{
 };
 
 use crate::{
+   Autostart,
    DesktopHost,
    Error,
    TrayAction,
@@ -918,15 +919,17 @@ unsafe extern "system" {
    fn RegCloseKey(key: isize) -> i32;
 }
 
-/// `path` quoted as a Run value, kept as UTF-16 so a name that is not valid
-/// Unicode reaches the registry intact. File names cannot hold `"`.
-fn quoted_command(path: &Path) -> Vec<u16> {
+/// `launcher` quoted and followed by `args`, as a Run value. UTF-16 keeps a
+/// name that is not valid Unicode intact, and file names cannot hold `"`.
+fn run_command(launcher: &Path, args: &str) -> Vec<u16> {
    use std::os::windows::ffi::OsStrExt as _;
 
    let quote = u16::from(b'"');
    std::iter::once(quote)
-      .chain(path.as_os_str().encode_wide())
-      .chain([quote, 0])
+      .chain(launcher.as_os_str().encode_wide())
+      .chain([quote])
+      .chain(args.encode_utf16())
+      .chain([0])
       .collect()
 }
 
@@ -949,11 +952,11 @@ fn launcher() -> Option<PathBuf> {
    })
 }
 
-fn set_autostart(enabled: bool) -> Result<(), Error> {
-   let command = if enabled {
-      Some(quoted_command(&installed_launcher()?))
-   } else {
-      None
+fn set_autostart(mode: Autostart) -> Result<(), Error> {
+   let command = match mode {
+      Autostart::Disabled => None,
+      Autostart::Normal => Some(run_command(&installed_launcher()?, "")),
+      Autostart::Minimized => Some(run_command(&installed_launcher()?, " -- --start-minimized")),
    };
    write_units(RUN_KEY, RUN_VALUE, command.as_deref())
 }
@@ -1138,8 +1141,8 @@ impl DesktopHost for Host {
       launcher()
    }
 
-   fn set_autostart(enabled: bool) -> Result<(), Error> {
-      set_autostart(enabled)
+   fn set_autostart(mode: Autostart) -> Result<(), Error> {
+      set_autostart(mode)
    }
 
    fn claim_links() -> Result<(), Error> {

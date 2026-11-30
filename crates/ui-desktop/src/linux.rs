@@ -18,6 +18,7 @@ use std::{
 };
 
 use crate::{
+   Autostart,
    DesktopHost,
    Error,
    TrayAction,
@@ -159,9 +160,9 @@ impl DesktopHost for Host {
       launcher.is_file().then_some(launcher)
    }
 
-   fn set_autostart(enabled: bool) -> Result<(), Error> {
+   fn set_autostart(mode: Autostart) -> Result<(), Error> {
       let entry = autostart_entry().ok_or_else(|| platform("HOME is unset".to_owned()))?;
-      if !enabled {
+      if mode == Autostart::Disabled {
          return match std::fs::remove_file(&entry) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                Err(platform(format!("{}: {err}", entry.display())))
