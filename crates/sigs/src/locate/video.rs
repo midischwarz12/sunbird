@@ -125,6 +125,7 @@ fn uri_check_member(ix: &Index<'_>) -> Found<isize> {
 fn lookup_spill(ix: &Index<'_>, steps: &[Step], symbol: usize) -> Found<(usize, isize)> {
    let isa = ix.isa;
    let sp = isa.sp();
+   let mut info = InstructionInfoFactory::new();
    let spills = steps
       .windows(11)
       .filter_map(|steps| {
@@ -166,7 +167,7 @@ fn lookup_spill(ix: &Index<'_>, steps: &[Step], symbol: usize) -> Found<(usize, 
             return None;
          };
          let (pointer, spill) = stack_transfer(ix, load, store)?;
-         let protected = (1_u32 << reg) | (1_u32 << out) | (1_u32 << sp);
+         let protected = (1_u32 << reg) | (1_u32 << out);
          (target == symbol
             && Some(reg) == isa.arg(4)
             && Some(out) == isa.arg(0)
@@ -174,9 +175,15 @@ fn lookup_spill(ix: &Index<'_>, steps: &[Step], symbol: usize) -> Found<(usize, 
             && tag_base == sp
             && tag_slot == offset
             && matches!(lookup.op, Op::Call(_))
-            && setup
-               .iter()
-               .all(|step| step.writes & protected == 0 && !flow::calls(step))
+            && setup.iter().all(|step| {
+               step.writes & protected == 0
+                  && !flow::calls(step)
+                  && x86_instruction(ix, step).is_some_and(|insn| {
+                     !info.info(&insn).used_registers().iter().any(|used| {
+                        used.register().full_register() == Register::RSP && writes(used.access())
+                     })
+                  })
+            })
             && matches!(branch.op, Op::Branch(_))
             && check.op
                == (Op::Cmp {
@@ -223,6 +230,13 @@ fn unindexed(ix: &Index<'_>, step: &Step) -> bool {
    x86_instruction(ix, step).is_some_and(|insn| insn.memory_index() == Register::None)
 }
 
+const fn writes(access: OpAccess) -> bool {
+   matches!(
+      access,
+      OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+   )
+}
+
 fn stack_slot_written(
    ix: &Index<'_>,
    steps: &[Step],
@@ -239,15 +253,7 @@ fn stack_slot_written(
             return true;
          };
          info.info(&insn).used_memory().iter().any(|memory| {
-            if memory.base() != Register::RSP
-               || !matches!(
-                  memory.access(),
-                  OpAccess::Write
-                     | OpAccess::CondWrite
-                     | OpAccess::ReadWrite
-                     | OpAccess::ReadCondWrite
-               )
-            {
+            if memory.base() != Register::RSP || !writes(memory.access()) {
                return false;
             }
             let Ok(offset) = isize::try_from(memory.displacement().cast_signed()) else {
