@@ -210,16 +210,16 @@ mod radius {
       }
       // A panic must not unwind into the renderer.
       std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-         let mut saved = Vec::new();
+         let mut guard = RadiiGuard { saved: Vec::new() };
          // SAFETY: `scene` is live for the duration of `draw`, and both
          // offsets were decoded from the renderer binary.
          unsafe {
-            scale_list(scene, found.quads, &QUAD, scale, &mut saved);
+            scale_list(scene, found.quads, &QUAD, scale, &mut guard.saved);
             if let Some(shadows) = found.shadows {
-               scale_list(scene, shadows, &SHADOW, scale, &mut saved);
+               scale_list(scene, shadows, &SHADOW, scale, &mut guard.saved);
             }
          }
-         (!saved.is_empty()).then_some(RadiiGuard { saved })
+         (!guard.saved.is_empty()).then_some(guard)
       }))
       .ok()
       .flatten()
