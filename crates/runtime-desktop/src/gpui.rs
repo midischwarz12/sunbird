@@ -455,7 +455,7 @@ unsafe fn switch_callback(
       match action {
          Action::ToggleStaff => phoenix_runtime::set_staff_enabled(on),
          Action::ToggleAutoStart | Action::ToggleAutoUpdate => {
-            let config = crate::config::update(|config| {
+            crate::config::update(|config| {
                if matches!(action, Action::ToggleAutoStart) {
                   config.auto_start = on;
                } else {
@@ -464,7 +464,7 @@ unsafe fn switch_callback(
             });
             // The login entry is the registry or a file, so it is written off
             // Discord's UI thread.
-            std::thread::spawn(move || crate::config::save_or_report(config));
+            std::thread::spawn(crate::config::save_or_report);
          },
          Action::TogglePlugin(name) => phoenix_runtime::set_enabled(&name, on),
          _ => {},

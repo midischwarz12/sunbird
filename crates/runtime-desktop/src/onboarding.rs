@@ -141,5 +141,6 @@ fn toggle(change: impl FnOnce(&mut LauncherConfig)) {
 /// Saves the toggles with `onboarded` set, so the modal never returns.
 fn finish() {
    ANSWERED.store(true, Ordering::Release);
-   config::save_or_report(config::update(|config| config.onboarded = true));
+   config::update(|config| config.onboarded = true);
+   config::save_or_report();
 }
