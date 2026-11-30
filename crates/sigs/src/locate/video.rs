@@ -1,6 +1,13 @@
 //! Linux video playback's decoder allowlist and HTTP source check.
 
-use iced_x86::Mnemonic;
+use iced_x86::{
+   Decoder,
+   DecoderOptions,
+   FlowControl,
+   Mnemonic,
+   OpKind,
+   Register,
+};
 use phoenix_hook::{
    arm64::Insn,
    image::Image,
@@ -14,11 +21,13 @@ use crate::{
       Isa,
       Native,
       Op,
+      Reg,
       Step,
       flow::{
          self,
          Val,
       },
+      op::Value,
    },
    locate::{
       CodePatch,
@@ -33,29 +42,227 @@ pub fn http_source_check(ix: &Index<'_>) -> Found<CodePatch> {
    if !matches!(ix.isa, Isa::X86_64 { win64: false }) {
       return Err("HTTP video source check needs Linux x86-64".into());
    }
+   let member = uri_check_member(ix)?;
    let fallback = ix.literal(
       b"video: GStreamer has no http(s) source plugin (souphttpsrc); fetching through the app's HTTP client",
    );
    let sites = fallback
       .iter()
-      .flat_map(Func::steps)
-      .filter_map(|step| {
-         let code = ix.image.read(step.at, 30)?;
-         // The fallback asks the GstApi table's URI check about the URL scheme.
-         let [
-            0xBF, 1 | 2, 0, 0, 0, // mov edi, uri_type
-            0x4C, 0x89, 0xE6, // mov rsi, r12
-            0x48, 0x8B, 0x84, 0x24, _, _, _, _, // mov rax, [rsp + GstApi slot]
-            0xFF, 0x90, 0xA0, 0, 0, 0, // call [rax + gst_uri_protocol_is_supported]
-            0x41, 0x89, 0xC6, 0x41, 0xC6, 4, 0x24, 0, // save result and restore terminator
-         ] = code
-         else {
-            return None;
-         };
-         Some(step.at + 1)
+      .flat_map(|func| {
+         func
+            .steps()
+            .windows(6)
+            .filter_map(|steps| uri_type_byte(ix, member, steps))
+            .collect::<Vec<_>>()
       })
       .collect::<Vec<_>>();
    CodePatch::at(ix, one("HTTP video source check", &sites)?, &[2])
+}
+
+/// Follows the loaded symbol from the lookup result into the published API
+/// table.
+fn uri_check_member(ix: &Index<'_>) -> Found<isize> {
+   let symbols = ix.text(b"gst_uri_protocol_is_supported");
+   let symbol = one("URI protocol symbol", &symbols)?;
+   let loaders = ix.loaders(symbol..symbol + 1);
+   let loader = one(
+      "GStreamer API loader",
+      &loaders.iter().copied().collect::<Vec<_>>(),
+   )?;
+   let steps = loader.steps();
+   let sp = ix.isa.sp();
+   let (saved_at, spill) = lookup_spill(ix.isa, &steps, symbol)?;
+   let slots = steps
+      .windows(2)
+      .filter_map(|pair| {
+         let [load, store] = pair else { return None };
+         let (source, destination) = stack_transfer(sp, load, store)?;
+         (load.at > saved_at && source == spill).then_some((store.at, destination))
+      })
+      .collect::<Vec<_>>();
+   let (stored_at, slot) = one("URI protocol API table slot", &slots)?;
+   let members = steps
+      .windows(4)
+      .filter_map(|steps| {
+         let [source, count, dest, copy] = steps else {
+            return None;
+         };
+         let Op::Offset {
+            reg: src,
+            base,
+            offset,
+         } = source.op
+         else {
+            return None;
+         };
+         let Op::Imm { reg: len, value } = count.op else {
+            return None;
+         };
+         let Op::Move { dst, .. } = dest.op else {
+            return None;
+         };
+         let member = slot.checked_sub(offset)?;
+         (copy.at > stored_at
+            && base == sp
+            && Some(src) == ix.isa.arg(1)
+            && Some(len) == ix.isa.arg(2)
+            && Some(dst) == ix.isa.arg(0)
+            && flow::calls(copy)
+            && u64::try_from(member.checked_add(8)?).ok()? <= value
+            && member >= 0)
+            .then_some(member)
+      })
+      .collect::<Vec<_>>();
+   one("URI protocol API table member", &members)
+}
+
+fn lookup_spill(isa: Isa, steps: &[Step], symbol: usize) -> Found<(usize, isize)> {
+   let sp = isa.sp();
+   let spills = steps
+      .windows(11)
+      .filter_map(|steps| {
+         let [
+            name,
+            result,
+            _,
+            _,
+            _,
+            lookup,
+            tag,
+            check,
+            branch,
+            load,
+            store,
+         ] = steps
+         else {
+            return None;
+         };
+         let Op::Addr { reg, target } = name.op else {
+            return None;
+         };
+         let Op::Offset {
+            reg: out,
+            base,
+            offset,
+         } = result.op
+         else {
+            return None;
+         };
+         let Op::Load {
+            reg: tag,
+            base: tag_base,
+            offset: tag_slot,
+            size: 1,
+         } = tag.op
+         else {
+            return None;
+         };
+         let (pointer, spill) = stack_transfer(sp, load, store)?;
+         (target == symbol
+            && Some(reg) == isa.arg(4)
+            && Some(out) == isa.arg(0)
+            && base == sp
+            && tag_base == sp
+            && tag_slot == offset
+            && matches!(lookup.op, Op::Call(_))
+            && matches!(branch.op, Op::Branch(_))
+            && check.op
+               == (Op::Cmp {
+                  reg:   tag,
+                  value: 255,
+               })
+            && offset.checked_add(8) == Some(pointer))
+         .then_some((store.at, spill))
+      })
+      .collect::<Vec<_>>();
+   one("URI protocol pointer spill", &spills)
+}
+
+fn stack_transfer(sp: Reg, load: &Step, store: &Step) -> Option<(isize, isize)> {
+   let Op::Load {
+      reg,
+      base,
+      offset: source,
+      size: 8,
+   } = load.op
+   else {
+      return None;
+   };
+   let Op::Store {
+      value: Value::Reg(value),
+      base: target,
+      offset,
+      size: 8,
+   } = store.op
+   else {
+      return None;
+   };
+   (base == sp && target == sp && reg == value).then_some((source, offset))
+}
+
+fn uri_type_byte(ix: &Index<'_>, member: isize, steps: &[Step]) -> Option<usize> {
+   let [kind, scheme, table, call, result, restore] = steps else {
+      return None;
+   };
+   let Op::Imm {
+      reg: kind_arg,
+      value: 1 | 2,
+   } = kind.op
+   else {
+      return None;
+   };
+   let Op::Move {
+      dst: scheme_arg,
+      src,
+   } = scheme.op
+   else {
+      return None;
+   };
+   let Op::Load {
+      reg: api,
+      base,
+      size: 8,
+      ..
+   } = table.op
+   else {
+      return None;
+   };
+   if Some(kind_arg) != ix.isa.arg(0)
+      || Some(scheme_arg) != ix.isa.arg(1)
+      || base != ix.isa.sp()
+      || !matches!(result.op, Op::Move { src, .. } if src == ix.isa.ret())
+      || restore.op
+         != (Op::Store {
+            value:  Value::Imm(0),
+            base:   src,
+            offset: 0,
+            size:   1,
+         })
+   {
+      return None;
+   }
+   let bytes = |step: &Step| ix.image.read(step.at, usize::from(step.len));
+   let call = Decoder::new(64, bytes(call)?, DecoderOptions::NONE).decode();
+   if call.flow_control() != FlowControl::IndirectCall
+      || call.op0_kind() != OpKind::Memory
+      || !call.memory_base().is_gpr64()
+      || call.memory_base().number() != usize::from(api)
+      || call.memory_index() != Register::None
+      || isize::try_from(call.memory_displacement64().cast_signed()).ok()? != member
+   {
+      return None;
+   }
+   let mut decoder = Decoder::new(64, bytes(kind)?, DecoderOptions::NONE);
+   let mov = decoder.decode();
+   let offsets = decoder.get_constant_offsets(&mov);
+   if mov.mnemonic() != Mnemonic::Mov
+      || !mov.op0_register().is_gpr32()
+      || mov.op1_kind() != OpKind::Immediate32
+      || offsets.immediate_size() != 4
+   {
+      return None;
+   }
+   kind.at.checked_add(offsets.immediate_offset())
 }
 
 /// The allowed `(plugin, element)` fallbacks, in Discord's order. Newer
