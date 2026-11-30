@@ -31,10 +31,19 @@ fi
 
 no_runtime=''
 launcher_only=''
+gst_good=''
 while :; do
    case ${1:-} in
       --no-runtime | --gate-only) no_runtime=1 ;;
       --launcher-only) launcher_only=1 ;;
+      --gst-plugins-good)
+         if [ -z "${2:-}" ] || [ ! -f "$2/libgstisomp4.so" ]; then
+            echo "--gst-plugins-good needs the directory containing libgstisomp4.so (the MP4 reader)." >&2
+            exit 1
+         fi
+         gst_good=$(realpath -- "$2")
+         shift
+         ;;
       *) break ;;
    esac
    shift
@@ -129,6 +138,9 @@ fi
 q() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 
 mkdir -p "$home" "$data/applications"
+if [ -n "$gst_good" ]; then
+   ln -sfnT "$gst_good" "$home/gst-plugins-good"
+fi
 # The launcher brings the loader up to the site's version before each start,
 # and keeps the one it has when offline. Each run downloads to its own file, so
 # two starts at once never load a half-written one. It is written beside and
@@ -213,6 +225,11 @@ if [ -n "\$pids" ] && [ -z "\$sunbird" ]; then
       [ -z "\$alive" ] && break
       sleep 0.5
    done
+fi
+if [ -f "\$home/gst-plugins-good/libgstisomp4.so" ]; then
+   # The versioned variable takes precedence over the unversioned one in GStreamer.
+   gst_path=\${GST_PLUGIN_PATH_1_0-\${GST_PLUGIN_PATH-}}
+   export GST_PLUGIN_PATH_1_0="\${gst_path:+\$gst_path:}\$home/gst-plugins-good"
 fi
 export LD_PRELOAD="\$home/libphoenix.so\${LD_PRELOAD:+:\$LD_PRELOAD}"
 EOF
