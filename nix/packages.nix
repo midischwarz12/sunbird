@@ -1,4 +1,4 @@
-{ pkgs }:
+{ pkgs, fenix }:
 
 let
   inherit (pkgs) lib rustPlatform;
@@ -52,4 +52,12 @@ rec {
   default = patcher;
   patcher = buildCli "patcher";
   sigscan = buildCli "sigscan";
+  patcher-web = pkgs.callPackage ./patcher-web.nix {
+    inherit
+      fenix
+      src
+      version
+      cargoDeps
+      ;
+  };
 }

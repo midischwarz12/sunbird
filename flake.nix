@@ -27,6 +27,7 @@
         system:
         import ./nix/packages.nix {
           pkgs = nixpkgs.legacyPackages.${system};
+          fenix = fenix.packages.${system};
         }
       );
 
