@@ -4,6 +4,7 @@
 //! on the new curve.
 
 pub(super) const QUAD_SIZE: usize = 160;
+const MAX_RADIUS: f32 = 64.0;
 
 #[derive(Clone, Copy)]
 struct Rect {
@@ -17,7 +18,7 @@ impl Rect {
    fn read(bytes: &[u8], at: usize) -> Option<Self> {
       let [x, y, w, h] = read4(bytes, at);
       let rect = Self::corners(x, y, x + w, y + h);
-      (rect.values().into_iter().all(f32::is_finite) && !rect.is_empty()).then_some(rect)
+      (rect.xywh().into_iter().all(f32::is_finite) && !rect.is_empty()).then_some(rect)
    }
 
    const fn corners(left: f32, top: f32, right: f32, bottom: f32) -> Self {
@@ -29,7 +30,7 @@ impl Rect {
       }
    }
 
-   fn values(self) -> [f32; 4] {
+   fn xywh(self) -> [f32; 4] {
       [
          self.left,
          self.top,
@@ -87,7 +88,7 @@ struct Partition {
    reason = "match GPUI's split-mask arithmetic"
 )]
 fn border_interior(bounds: Rect, radii: [f32; 4], widths: [f32; 4]) -> Rect {
-   let [_, _, w, h] = bounds.values();
+   let [_, _, w, h] = bounds.xywh();
    let diagonal = (w * w + h * h).sqrt();
    let cos = h / diagonal;
    let sin = w / diagonal;
@@ -138,7 +139,7 @@ fn partition(quads: &[u8], scale: f32) -> Option<Partition> {
       return None;
    }
    let inner = border_interior(bounds, radii, widths);
-   if inner.is_empty() || !inner.values().into_iter().all(f32::is_finite) {
+   if inner.is_empty() || !inner.xywh().into_iter().all(f32::is_finite) {
       return None;
    }
    let filled = has_background(shape)?;
@@ -219,7 +220,7 @@ pub(super) fn repair_quad_partitions(
          let at = offset + i * QUAD_SIZE + 24;
          save(at, read4(quads, at));
          let mask = if i == group.strip {
-            group.clip.values()
+            group.clip.xywh()
          } else {
             [0.0; 4]
          };
@@ -232,9 +233,9 @@ pub(super) fn repair_quad_partitions(
 pub(super) fn scaled_radii(bounds: [f32; 4], radii: [f32; 4], scale: f32) -> [f32; 4] {
    let [_, _, w, h] = bounds;
    let half_min = if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
-      (0.5 * w.min(h)).min(64.0)
+      (0.5 * w.min(h)).min(MAX_RADIUS)
    } else {
-      64.0
+      MAX_RADIUS
    };
    radii.map(|r| {
       if r > 0.5 && r < 24.0 {
