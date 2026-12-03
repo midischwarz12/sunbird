@@ -766,6 +766,22 @@ impl ModalState {
       true
    }
 
+   /// Returns true when closing the page needs a redraw.
+   fn close_page(&mut self, id: u64, now: Instant) -> bool {
+      match self.active.as_mut() {
+         Some(ActiveModal::Page { id: current, .. }) if *current == id => self.close(now),
+         Some(
+            ActiveModal::Choice { under, .. }
+            | ActiveModal::CodeEditor(CodeEditorModal { under, .. })
+            | ActiveModal::InstallUrl(InstallUrlModal { under, .. }),
+         ) if under.as_ref().is_some_and(|(current, _)| *current == id) => {
+            *under = None;
+            false
+         },
+         _ => false,
+      }
+   }
+
    fn render_frame(&mut self, now: Instant) -> Option<RenderFrame> {
       if let Some(active) = self.active.as_mut() {
          let (progress, animating) = match self.transition {
@@ -1782,12 +1798,10 @@ pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
    true
 }
 
-/// Closes an open page modal if its id still matches `id`.
+/// Closes the page with `id`, even when another modal covers it.
 pub fn close_page(id: u64) {
    let mut guard = active_modal();
-   if matches!(&guard.active, Some(ActiveModal::Page { id: cur, .. }) if *cur == id)
-      && guard.close(Instant::now())
-   {
+   if guard.close_page(id, Instant::now()) {
       drop(guard);
       force_redraw();
    }
@@ -3945,6 +3959,53 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn closing_a_covered_page_leaves_the_dialog_open() {
+      use std::{
+         sync::Arc,
+         time::Instant,
+      };
+
+      use super::{
+         ActiveModal,
+         Choice,
+         ModalState,
+         PageModalSpec,
+      };
+
+      let spec = PageModalSpec {
+         title:    "Covered page".to_owned(),
+         sections: Vec::new(),
+      };
+      let now = Instant::now();
+      let mut modal = ModalState::empty();
+      modal.open(
+         ActiveModal::Choice {
+            spec:   spec.clone(),
+            choice: Arc::new(Choice::new()),
+            under:  Some((1, spec)),
+         },
+         now,
+      );
+
+      modal.close_page(2, now);
+      assert!(matches!(
+         modal.active,
+         Some(ActiveModal::Choice {
+            under: Some((1, _)),
+            ..
+         })
+      ));
+
+      modal.close_page(1, now);
+      assert!(matches!(
+         modal.active,
+         Some(ActiveModal::Choice { under: None, .. })
+      ));
+      modal.close(now);
+      assert!(modal.active.is_none());
+   }
+
    #[test]
    fn coalesce_folds_whitespace_and_same_colors() {
       let tokens = [
