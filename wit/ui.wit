@@ -365,6 +365,9 @@ interface ui {
    /// gets `dismissed` when the user closes the dialog. Phones show it as a page with the footer
    /// under `root`.
    open-dialog: func(dialog: dialog, root: borrow<node>, footer: option<borrow<node>>) -> result<mounted, ui-error>;
+   /// A native scrollable text sheet without actions. Phones only. Dropping it closes that sheet
+   /// if the user hasn't already dismissed it.
+   open-text-sheet: func(title: string, message: string) -> result<mounted, ui-error>;
    /// Draws in the place named `where`, like `message-content`, which the SDK's `Decoration` names.
    decorate: func(tag: u32, where: string, priority: s32) -> result<decorator, ui-error>;
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;

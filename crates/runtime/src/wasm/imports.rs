@@ -1731,13 +1731,14 @@ static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
 
 pub struct Node(pub(crate) Arc<Mutex<NodeData>>);
 
-/// A mounted button, a held shortcut, an open page or a folder picture, which
-/// comes down when dropped.
+/// A mounted button, a held shortcut, an open page or sheet, or a folder
+/// picture, which comes down when dropped.
 pub enum Mounted {
    Button(u64),
    Shortcut(u64),
    DoubleTap(u64),
    Page(u64),
+   TextSheet(u32),
    FolderIcon(u64),
 }
 
@@ -1764,6 +1765,11 @@ impl Drop for Mounted {
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
          Self::Page(id) => pages::close(id),
+         Self::TextSheet(id) => {
+            if let Some(platform) = crate::platform() {
+               platform.close_text_sheet(id);
+            }
+         },
          Self::FolderIcon(id) => {
             if let Some(platform) = crate::platform() {
                platform.unmount(id);
@@ -2511,6 +2517,21 @@ impl ui::Host for Guest {
       footer: Option<Resource<Node>>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       self.show_dialog(dialog, &root, footer.as_ref())
+   }
+
+   fn open_text_sheet(
+      &mut self,
+      title: String,
+      message: String,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let id = platform
+         .open_text_sheet(&title, &message)
+         .map_err(refusal)?;
+      self
+         .table
+         .push(Mounted::TextSheet(id))
+         .map_err(|_| ui::UiError::Failed)
    }
 
    fn decorate(

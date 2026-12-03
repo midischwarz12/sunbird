@@ -525,6 +525,14 @@ impl Platform for Mobile {
       patches::tree::close(id);
    }
 
+   fn open_text_sheet(&self, title: &str, message: &str) -> Result<u32, UiRefusal> {
+      patches::menu::open_text_sheet(title, message)
+   }
+
+   fn close_text_sheet(&self, id: u32) {
+      patches::menu::close_text_sheet(id);
+   }
+
    fn choose(
       &self,
       title: Option<&str>,
