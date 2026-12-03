@@ -69,9 +69,9 @@ use sunbird::plugin::{
       TextStyle,
       UiError,
       add_message_action,
-      choose,
       decorate,
       open_page,
+      open_text_sheet,
       toast,
    },
 };
@@ -231,7 +231,7 @@ thread_local! {
    static INTERCEPTORS: RefCell<Vec<sunbird::plugin::discord::Interceptor>> = const { RefCell::new(Vec::new()) };
    static HISTORY: RefCell<Option<Decorator>> = const { RefCell::new(None) };
    static HISTORY_ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
-   static HISTORY_PAGE: RefCell<Option<Mounted>> = const { RefCell::new(None) };
+   static HISTORY_VIEW: RefCell<Option<Mounted>> = const { RefCell::new(None) };
    static DELETED: RefCell<Option<Decorator>> = const { RefCell::new(None) };
 }
 
@@ -507,7 +507,7 @@ fn cutoff(options: &Options) -> u64 {
 
 fn bind(id: Option<u64>) {
    let Some(id) = id else {
-      HISTORY_PAGE.set(None);
+      HISTORY_VIEW.set(None);
       return;
    };
    let state = STATE.with_borrow_mut(|state| {
@@ -523,7 +523,7 @@ fn bind(id: Option<u64>) {
    if state.is_none() {
       return;
    }
-   HISTORY_PAGE.set(None);
+   HISTORY_VIEW.set(None);
    load_saved_history(id);
    invalidate_history(None);
 }
@@ -636,7 +636,7 @@ fn with_edit_history<T>(id: Snowflake, read: impl FnOnce(&Entry) -> T) -> Option
    })
 }
 
-fn open_history_page(text: String) -> Result<(), UiError> {
+fn open_history_page(text: String) -> Result<Mounted, UiError> {
    let root = Node::create(
       Hook::ViewHistory.into(),
       &Component::Scroll(Scroll {
@@ -653,8 +653,7 @@ fn open_history_page(text: String) -> Result<(), UiError> {
       }),
    )?;
    root.insert(&text, None);
-   HISTORY_PAGE.set(Some(open_page("Edit history", &root)?));
-   Ok(())
+   open_page("Edit history", &root)
 }
 
 fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
@@ -704,7 +703,7 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
 }
 
 fn clear_saved() {
-   HISTORY_PAGE.set(None);
+   HISTORY_VIEW.set(None);
    let ids = STATE.with_borrow_mut(|state| {
       let mut ids = Vec::new();
       for (id, entry) in state.seen.iter() {
@@ -834,6 +833,7 @@ struct MessageLogger;
    grants: [rewrite, discord_write],
    description: "Keeps deleted messages and edit history",
    version: "0.5.0",
+   min_sunbird: "2026.12.04.2233",
    author: "amaanq",
    tags: Hook,
    settings: Options,
@@ -1116,19 +1116,23 @@ impl Plugin for MessageLogger {
       else {
          return;
       };
-      if matches!(
+      let view = if matches!(
          running_on(),
          Platform::Windows | Platform::Linux | Platform::Macos
       ) {
-         if let Err(err) = open_history_page(text) {
+         open_history_page(text)
+      } else {
+         open_text_sheet("Edit history", &text)
+      };
+      match view {
+         Ok(view) => HISTORY_VIEW.set(Some(view)),
+         Err(err) => {
             write(
                Level::Warn,
                &format!("opening edit history: {}", err.name()),
             );
             toast("Could not open edit history");
-         }
-      } else {
-         let _ = choose(Some("Edit history".to_owned()), Some(text), Vec::new()).await;
+         },
       }
    }
 
@@ -1279,7 +1283,7 @@ impl Plugin for MessageLogger {
    async fn setting_changed(key: OptionsKey, _settings: Options) {
       match key {
          OptionsKey::KeepEdits => {
-            HISTORY_PAGE.set(None);
+            HISTORY_VIEW.set(None);
             invalidate_history(None);
          },
          OptionsKey::KeepAcrossRestarts => {
@@ -1295,7 +1299,7 @@ impl Plugin for MessageLogger {
          | OptionsKey::IgnoreUsers
          | OptionsKey::IgnoreChannels
          | OptionsKey::IgnoreGuilds => {
-            HISTORY_PAGE.set(None);
+            HISTORY_VIEW.set(None);
             for decorator in [&HISTORY, &DELETED] {
                decorator.with_borrow(|decorator| {
                   if let Some(decorator) = decorator.as_ref() {
