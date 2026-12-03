@@ -36,6 +36,7 @@ use crate::patches::{
    TintChange,
    add,
    menu::{
+      self,
       Answer,
       MenuItem,
       show,
@@ -352,13 +353,14 @@ pub fn press(contribution: ContributionId, message: Option<&str>) -> bool {
             return true;
          };
          queue(Job::Menu {
+            id:     menu::next_id(),
             title:  Some(submenu.title),
             body:   None,
             items:  items(&submenu.rows),
-            answer: Answer::Submenu {
+            answer: Some(Answer::Submenu {
                action,
                message: message.to_owned(),
-            },
+            }),
          });
       },
       Some(Owned::Decorator(_) | Owned::Tab(_)) | None => return false,

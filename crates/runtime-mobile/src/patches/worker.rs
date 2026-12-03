@@ -119,10 +119,11 @@ pub enum Job {
    /// Show a menu sheet. The chosen row's index, or -1, goes to `answer`,
    /// which is dropped unanswered when no sheet can be drawn.
    Menu {
+      id:     u32,
       title:  Option<String>,
       body:   Option<SheetBody>,
       items:  Vec<MenuItem>,
-      answer: Answer,
+      answer: Option<Answer>,
    },
    /// Press wasm action `action` on `message` with its child row `child`.
    ActionChild {
@@ -277,11 +278,12 @@ pub fn run(job: Job) -> Vec<Op> {
          index,
       } => profile::send(contribution, &place, index),
       Job::Menu {
+         id,
          title,
          body,
          items,
          answer,
-      } => patches().open_menu(title.as_deref(), body.as_ref(), items, answer),
+      } => patches().open_menu(id, title.as_deref(), body.as_ref(), items, answer),
       Job::CloseMenu { menu, index } => patches().close_menu(menu, index),
       Job::ActionChild {
          action,

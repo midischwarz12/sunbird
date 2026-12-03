@@ -3,7 +3,7 @@
 use std::{
    sync::{
       atomic::{
-         AtomicU64,
+         AtomicU32,
          Ordering,
       },
       mpsc::{
@@ -14,15 +14,18 @@ use std::{
    thread,
 };
 
+use phoenix_runtime::UiRefusal;
 use phoenix_ui_mobile::Op;
 
 use crate::patches::{
+   ACTIVE,
    Before,
    Handler,
    Patches,
    Place,
    Slot,
    SlotKind,
+   root_id,
    targets,
    worker::{
       Job,
@@ -73,6 +76,38 @@ pub struct SheetBody {
    pub highlight: bool,
 }
 
+pub(super) fn next_id() -> u32 {
+   static NEXT: AtomicU32 = AtomicU32::new(1);
+   NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+pub fn open_text_sheet(title: &str, message: &str) -> Result<u32, UiRefusal> {
+   if root_id().is_none() {
+      return Err(UiRefusal::Failed);
+   }
+   let id = next_id();
+   ACTIVE.store(true, Ordering::Release);
+   queue(Job::Menu {
+      id,
+      title: Some(title.to_owned()),
+      body: Some(SheetBody {
+         text:      message.to_owned(),
+         monospace: false,
+         highlight: false,
+      }),
+      items: Vec::new(),
+      answer: None,
+   });
+   Ok(id)
+}
+
+pub fn close_text_sheet(id: u32) {
+   queue(Job::CloseMenu {
+      menu:  id,
+      index: -1,
+   });
+}
+
 /// Shows a menu sheet like the message long-press one, with `body` over the
 /// rows when given, and waits for the choice: the row's index, -1 when it was
 /// swiped away, or `None` before Phoenix's view tree is up. Also `None` on
@@ -84,10 +119,11 @@ pub fn show(title: Option<String>, body: Option<SheetBody>, items: Vec<MenuItem>
    }
    let (answer, receiver) = channel();
    queue(Job::Menu {
+      id: next_id(),
       title,
       body,
       items,
-      answer: Answer::Wait(answer),
+      answer: Some(Answer::Wait(answer)),
    });
    receiver.recv().ok()
 }
@@ -97,14 +133,12 @@ impl Patches {
    /// Phoenix stacks a sheet under the root above every other sheet.
    pub fn open_menu(
       &mut self,
+      menu: u32,
       title: Option<&str>,
       body: Option<&SheetBody>,
       items: Vec<MenuItem>,
-      answer: Answer,
+      answer: Option<Answer>,
    ) -> Vec<Op> {
-      static NEXT: AtomicU64 = AtomicU64::new(1);
-      #[expect(clippy::cast_possible_truncation, reason = "menus are few")]
-      let menu = NEXT.fetch_add(1, Ordering::Relaxed) as u32;
       let Some(host) = self.mirror.root() else {
          return Vec::new();
       };
@@ -139,7 +173,9 @@ impl Patches {
          roots: vec![root],
          all,
       });
-      self.menus.insert(menu, answer);
+      if let Some(answer) = answer {
+         self.menus.insert(menu, answer);
+      }
       out.push(Op::Children {
          id:  host,
          ids: self.merged(host),
@@ -169,5 +205,112 @@ impl Patches {
       }
       out.push(Op::Delete { ids: slot.all });
       out
+   }
+}
+
+#[cfg(test)]
+mod tests {
+   use std::sync::mpsc::{
+      TryRecvError,
+      channel,
+   };
+
+   use phoenix_ui_mobile::{
+      Op,
+      ViewKind,
+   };
+
+   use super::{
+      Answer,
+      MenuItem,
+      Patches,
+      next_id,
+   };
+   use crate::patches::FIRST_ID;
+
+   fn rooted() -> Patches {
+      let mut state = Patches {
+         next_id: FIRST_ID,
+         ..Patches::default()
+      };
+      state.mirror.apply(
+         &[Op::Root { id: 1 }, Op::Children {
+            id:  1,
+            ids: Vec::new(),
+         }],
+         false,
+      );
+      state
+   }
+
+   #[test]
+   fn closing_a_dismissed_sheet_leaves_its_replacement_open() {
+      let mut state = rooted();
+      let first = next_id();
+      assert_ne!(
+         state.open_menu(first, None, None, Vec::new(), None),
+         Vec::new()
+      );
+      assert_ne!(state.close_menu(first, -1), Vec::new());
+
+      let replacement = next_id();
+      let body = super::SheetBody {
+         text:      "history".to_owned(),
+         monospace: false,
+         highlight: false,
+      };
+      let ops = state.open_menu(replacement, Some("History"), Some(&body), Vec::new(), None);
+      for expected in [ViewKind::Sheet, ViewKind::Scroll, ViewKind::Text] {
+         assert!(
+            ops.iter()
+               .any(|op| { matches!(op, Op::Create { kind, .. } if *kind == expected) })
+         );
+      }
+      let roots = state.merged(1);
+      assert_eq!(state.close_menu(first, -1), Vec::new());
+      assert_eq!(state.merged(1), roots);
+      assert_ne!(state.close_menu(replacement, -1), Vec::new());
+      assert!(state.slots.is_empty());
+      assert!(state.handlers.is_empty());
+      assert_eq!(state.close_menu(replacement, -1), Vec::new());
+   }
+
+   #[test]
+   fn closing_a_text_sheet_does_not_answer_a_chooser() {
+      let mut state = rooted();
+      let (answer, receiver) = channel();
+      let chooser = next_id();
+      let options = vec![MenuItem {
+         label:  "Open".to_owned(),
+         icon:   None,
+         danger: false,
+      }];
+      state.open_menu(chooser, None, None, options, Some(Answer::Wait(answer)));
+      let sheet = next_id();
+      state.open_menu(sheet, None, None, Vec::new(), None);
+      state.close_menu(sheet, -1);
+      assert_eq!(receiver.try_recv(), Err(TryRecvError::Empty));
+      state.close_menu(chooser, 0);
+      assert_eq!(receiver.try_recv(), Ok(0));
+      assert_eq!(state.close_menu(chooser, -1), Vec::new());
+      assert_eq!(receiver.try_recv(), Err(TryRecvError::Disconnected));
+   }
+
+   #[test]
+   fn a_missing_root_drops_the_answer_without_mounting() {
+      let mut state = Patches::default();
+      let (answer, receiver) = channel();
+      let id = next_id();
+      assert_eq!(
+         state.open_menu(id, None, None, Vec::new(), Some(Answer::Wait(answer))),
+         Vec::new()
+      );
+      assert_eq!(receiver.try_recv(), Err(TryRecvError::Disconnected));
+      assert_eq!(
+         state.open_menu(next_id(), None, None, Vec::new(), None),
+         Vec::new()
+      );
+      assert!(state.slots.is_empty());
+      assert!(state.menus.is_empty());
    }
 }

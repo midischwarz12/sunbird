@@ -655,6 +655,14 @@ pub trait Platform: Sync {
 
    fn close_page(&self, _id: u64) {}
 
+   /// Opens a native scrollable text sheet without actions until
+   /// [`Self::close_text_sheet`].
+   fn open_text_sheet(&self, _title: &str, _message: &str) -> Result<u32, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn close_text_sheet(&self, _id: u32) {}
+
    fn here(&self) -> Here {
       Here::default()
    }
