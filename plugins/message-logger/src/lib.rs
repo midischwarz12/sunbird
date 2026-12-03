@@ -6,7 +6,6 @@ use std::{
    },
 };
 
-use exports::sunbird::plugin::ui_handler::Event as UiEvent;
 use sunbird::plugin::{
    discord::{
       Endpoint,
@@ -52,7 +51,6 @@ use sunbird::plugin::{
    storage,
    types::{
       Icon,
-      Place,
       Platform,
       Snowflake,
    },
@@ -524,6 +522,7 @@ fn bind(id: Option<u64>) {
    if state.is_none() {
       return;
    }
+   HISTORY_PAGE.set(None);
    load_saved_history(id);
    invalidate_history(None);
 }
@@ -704,6 +703,7 @@ fn mark_deleted(id: u64, channel: Option<u64>, guild: Option<u64>) -> bool {
 }
 
 fn clear_saved() {
+   HISTORY_PAGE.set(None);
    let ids = STATE.with_borrow_mut(|state| {
       let mut ids = Vec::new();
       for (id, entry) in state.seen.iter() {
@@ -1125,12 +1125,6 @@ impl Plugin for MessageLogger {
       }
    }
 
-   async fn ui_event(tag: Hook, event: UiEvent, _place: Place) {
-      if tag == Hook::ViewHistory && matches!(event, UiEvent::Dismissed) {
-         HISTORY_PAGE.set(None);
-      }
-   }
-
    fn render(tag: Hook, id: Snowflake) -> Option<Rendered> {
       bind(current_user());
       match tag {
@@ -1275,9 +1269,14 @@ impl Plugin for MessageLogger {
       }
    }
 
-   async fn setting_changed(key: OptionsKey, _settings: Options) {
+   async fn setting_changed(key: OptionsKey, settings: Options) {
       match key {
-         OptionsKey::KeepEdits => invalidate_history(None),
+         OptionsKey::KeepEdits => {
+            if !settings.keep_edits {
+               HISTORY_PAGE.set(None);
+            }
+            invalidate_history(None);
+         },
          OptionsKey::KeepAcrossRestarts => {
             if Options::load().keep_across_restarts {
                save();
@@ -1291,6 +1290,7 @@ impl Plugin for MessageLogger {
          | OptionsKey::IgnoreUsers
          | OptionsKey::IgnoreChannels
          | OptionsKey::IgnoreGuilds => {
+            HISTORY_PAGE.set(None);
             for decorator in [&HISTORY, &DELETED] {
                decorator.with_borrow(|decorator| {
                   if let Some(decorator) = decorator.as_ref() {
