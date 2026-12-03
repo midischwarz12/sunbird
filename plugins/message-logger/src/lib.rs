@@ -1276,12 +1276,10 @@ impl Plugin for MessageLogger {
       }
    }
 
-   async fn setting_changed(key: OptionsKey, settings: Options) {
+   async fn setting_changed(key: OptionsKey, _settings: Options) {
       match key {
          OptionsKey::KeepEdits => {
-            if !settings.keep_edits {
-               HISTORY_PAGE.set(None);
-            }
+            HISTORY_PAGE.set(None);
             invalidate_history(None);
          },
          OptionsKey::KeepAcrossRestarts => {
