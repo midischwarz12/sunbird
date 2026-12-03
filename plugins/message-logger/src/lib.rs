@@ -507,6 +507,7 @@ fn cutoff(options: &Options) -> u64 {
 
 fn bind(id: Option<u64>) {
    let Some(id) = id else {
+      HISTORY_PAGE.set(None);
       return;
    };
    let state = STATE.with_borrow_mut(|state| {
@@ -1091,8 +1092,10 @@ impl Plugin for MessageLogger {
    }
 
    fn action_visible(tag: Hook, message: &Message) -> bool {
-      bind(current_user());
-      tag == Hook::ViewHistory
+      let account = current_user();
+      bind(account);
+      account.is_some()
+         && tag == Hook::ViewHistory
          && message
             .id()
             .is_some_and(|id| with_edit_history(id, |_| ()).is_some())
@@ -1102,7 +1105,11 @@ impl Plugin for MessageLogger {
       if tag != Hook::ViewHistory {
          return;
       }
-      bind(current_user());
+      let account = current_user();
+      bind(account);
+      if account.is_none() {
+         return;
+      }
       let Some(text) = message
          .id()
          .and_then(|id| with_edit_history(id, history_text))
