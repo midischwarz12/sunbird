@@ -449,20 +449,13 @@ mod linux {
             return;
          },
       };
-      if patch.shipped == patch.patched {
-         return;
-      }
       if !supports_video_tls() {
          log::warn!("desktop video: no GIO TLS backend, HTTPS video keeps downloading before playback");
          return;
       }
-      if patch.len != 1 || image.read(patch.site, 1) != Some(&patch.shipped[..1]) {
-         log::warn!("desktop video: HTTP source check changed, keeping the download fallback");
-         return;
-      }
-      // SAFETY: the locator found the argument's single changed byte, and
-      // prepare runs before the client starts playback threads.
-      match unsafe { image.write_code(patch.site, &patch.patched[..1]) } {
+      // SAFETY: the locator found the argument's byte, and prepare runs before
+      // the client starts playback threads.
+      match unsafe { image.write_code(patch.site, &patch.patched[..patch.len]) } {
          Ok(()) => log::info!("desktop video: enabled HTTP source detection"),
          Err(err) => log::warn!("desktop video: {err}"),
       }
